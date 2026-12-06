@@ -1,0 +1,54 @@
+/* Motion-only styles (layout animation, drag lift, maximize overlay).
+   Kept apart from styles.css, which owns how panes look. */
+
+#grid {
+  position: relative; /* containing block for moving / maximized panes */
+}
+
+/* A pane in flight: taken out of flow, positioned by the spring engine. */
+.pane.anim {
+  position: absolute;
+  margin: 0;
+  z-index: 15;
+}
+
+.pane.anim.anim-top {
+  z-index: 18;
+}
+
+/* Maximized: floats over the grid; the layout underneath keeps its shape. */
+.pane.zoomed {
+  position: absolute;
+  inset: var(--gap);
+  z-index: 20;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.45);
+}
+
+.pane.zoomed.anim {
+  inset: auto;
+  z-index: 20;
+}
+
+/* Holds the maximized pane's place in its row. */
+.pane-slot {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* Hidden behind a maximized pane (after fading out). */
+.pane.behind {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Picked up for drag-to-swap: the real pane follows the cursor. */
+.pane.lifted {
+  z-index: 50;
+  scale: 0.96;
+  pointer-events: none;
+  box-shadow: 0 22px 50px rgb(0 0 0 / 0.55), 0 4px 12px rgb(0 0 0 / 0.35);
+  transition:
+    scale 0.16s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.16s ease-out;
+}
+
