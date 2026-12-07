@@ -41,7 +41,9 @@ const grid = new Grid(gridEl, {
   },
 });
 
-/** The last terminal can't be closed: its × is hidden (CSS keys off this class). */
+/** The last terminal can't be closed from the UI (its × is hidden, CSS keys off
+ *  this class, and the close keybind ignores it): only `exit` in its shell does,
+ *  and that closes the window. */
 function syncLastPane(): void {
   gridEl.classList.toggle("last-pane", grid.count <= 1);
 }
@@ -66,16 +68,24 @@ async function renamePane(id: string): Promise<void> {
   grid.focus(id);
 }
 
+/** Save the session and close the window. */
+async function quitApp(): Promise<void> {
+  if (closing) return;
+  closing = true;
+  await saveNow();
+  await getCurrentWindow().destroy();
+}
+
 const paneHooks: PaneHooks = {
   onFocus: (p) => grid.setFocused(p.id),
   onClose: (p) => closePane(p.id),
   onExit: (p) => {
     if (closing) return;
     // A shell that failed right away stays open with the reason, instead of
-    // vanishing (or, for the last pane, respawning in a tight loop).
+    // vanishing (or, for the last pane, closing the window).
     if (p.failedToStart) p.promptRestart();
-    // The last pane stays: its shell exited (e.g. `exit`), so start a new one in it.
-    else if (grid.count <= 1) p.respawn();
+    // The last pane's shell exited (e.g. `exit`): that closes BentoTerm.
+    else if (grid.count <= 1) quitApp();
     else closePane(p.id);
   },
   onCwd: () => scheduleSave(),
@@ -95,10 +105,7 @@ const settings = new Settings({
 const rail = new Rail(railEl, {
   newTerminal: (key) => newTerminal(key),
   openSettings: () => settings.open(cfg),
-  beforeClose: async () => {
-    closing = true;
-    await saveNow();
-  },
+  close: () => quitApp(),
 });
 
 attachDragSwap({

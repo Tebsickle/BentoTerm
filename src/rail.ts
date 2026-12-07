@@ -7,7 +7,7 @@ import type { Config } from "./config";
 export interface RailHooks {
   newTerminal(shellKey?: string): void;
   openSettings(): void;
-  beforeClose(): Promise<void>;
+  close(): Promise<void>;
 }
 
 // Segoe Fluent / MDL2 glyphs give the native Windows caption-button look.
@@ -77,10 +77,7 @@ export class Rail {
       false,
       button("caption", "Minimize", GLYPH.min, () => win.minimize()),
       max,
-      button("caption caption-close", "Close", GLYPH.close, async () => {
-        await this.hooks.beforeClose();
-        await win.destroy();
-      }),
+      button("caption caption-close", "Close", GLYPH.close, () => this.hooks.close()),
     );
 
     const syncMax = async () => {
