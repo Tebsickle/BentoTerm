@@ -53,6 +53,7 @@ function brand(): HTMLElement {
 export class Rail {
   private menu: HTMLDivElement | null = null;
   private cfg!: Config;
+  private fab: HTMLDivElement;
 
   constructor(el: HTMLElement, private hooks: RailHooks) {
     const win = getCurrentWindow();
@@ -94,6 +95,7 @@ export class Rail {
       div("bar-right", true, controls),
     );
     document.getElementById("app")!.appendChild(split);
+    this.fab = split;
 
     document.addEventListener("pointerdown", (e) => {
       if (this.menu && !this.menu.contains(e.target as Node)) this.closeMenu();
@@ -114,6 +116,7 @@ export class Rail {
   setConfig(cfg: Config): void {
     this.cfg = cfg;
     if (this.menu) this.closeMenu();
+    this.fab.hidden = !cfg.showNewButton;
   }
 
   private toggleMenu(anchor: HTMLElement): void {

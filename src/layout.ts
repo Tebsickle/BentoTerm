@@ -44,6 +44,20 @@ export function targetRows(n: number): number {
   return n === 0 ? 0 : Math.ceil(n / targetCols(n));
 }
 
+/**
+ * How the auto grid fills. "rows": a layout is rows of panes, and a short
+ * last row spans the full width (3 panes: two on top, one underneath both).
+ * "cols": the same model holds columns instead, and a short last column
+ * spans the full height (3 panes: the third goes under the left one).
+ * With "cols", every "row" in this file is a column on screen.
+ */
+export type Fill = "rows" | "cols";
+
+/** Panes per line, and how many lines, for n panes. */
+function limits(n: number, fill: Fill): { cap: number; lines: number } {
+  return fill === "cols" ? { cap: targetRows(n), lines: targetCols(n) } : { cap: targetCols(n), lines: targetRows(n) };
+}
+
 export function evenRow(row: Row): void {
   for (const p of row.panes) p.width = 1;
 }
@@ -62,9 +76,9 @@ function avg(xs: number[]): number {
  * received the pane is re-evened; a new row takes an average height share
  * so the other rows keep their relative sizes.
  */
-export function addPane(l: Layout, id: string): void {
+export function addPane(l: Layout, id: string, fill: Fill = "rows"): void {
   const n = paneCount(l) + 1;
-  const cols = targetCols(n);
+  const cols = limits(n, fill).cap;
   const row = l.rows.find((r) => r.panes.length < cols);
   if (row) {
     row.panes.push({ id, width: 1 });
@@ -100,7 +114,7 @@ function dropRow(l: Layout, r: number): void {
  * height goes to its neighbours. Then rows are rebalanced if the shape
  * has drifted far from the target.
  */
-export function removePane(l: Layout, id: string): boolean {
+export function removePane(l: Layout, id: string, fill: Fill = "rows"): boolean {
   const pos = findPane(l, id);
   if (!pos) return false;
   const row = l.rows[pos.row];
@@ -110,7 +124,7 @@ export function removePane(l: Layout, id: string): boolean {
   } else {
     evenRow(row);
   }
-  rebalance(l);
+  rebalance(l, fill);
   return true;
 }
 
@@ -119,14 +133,13 @@ export function removePane(l: Layout, id: string): boolean {
  * target column count and there are no more rows than needed. Only rows
  * that are touched get re-evened.
  */
-export function rebalance(l: Layout): void {
+export function rebalance(l: Layout, fill: Fill = "rows"): void {
   const n = paneCount(l);
   if (n === 0) {
     l.rows = [];
     return;
   }
-  const cols = targetCols(n);
-  const wantRows = targetRows(n);
+  const { cap: cols, lines: wantRows } = limits(n, fill);
   const touched = new Set<Row>();
 
   for (let guard = 0; guard < 1000; guard++) {

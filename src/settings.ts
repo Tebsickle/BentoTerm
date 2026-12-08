@@ -44,6 +44,14 @@ export class Settings {
     const fontSize = h("input", { type: "number", min: "6", max: "48", value: String(draft.font.size) });
     const gap = h("input", { type: "number", min: "0", max: "24", value: String(draft.gap) });
     const anim = h("input", { type: "checkbox", checked: draft.animations });
+    const fab = h("input", { type: "checkbox", checked: draft.showNewButton });
+    const fill = h("select");
+    for (const [v, label] of [
+      ["rows", "Underneath both (fill rows)"],
+      ["cols", "Under the left one (fill columns)"],
+    ] as const) {
+      fill.append(h("option", { value: v, textContent: label, selected: v === draft.autoFill }));
+    }
     const bg = h("input", { type: "color", value: draft.theme.background });
     const fg = h("input", { type: "color", value: draft.theme.foreground });
     const accent = h("input", { type: "color", value: draft.theme.accent });
@@ -163,6 +171,8 @@ export class Settings {
           field("Font size", fontSize),
           field("Gap (px)", gap),
           h("label", { className: "check" }, anim, h("span", {}, "Animate layout changes")),
+          h("label", { className: "check" }, fab, h("span", {}, "Show New button (bottom right)")),
+          field("3rd terminal opens", fill),
           h("div", { className: "colors" }, field("Background", bg), field("Text", fg), field("Accent", accent)),
           h("h3", {}, "Shells"),
           field("Default shell", defShell),
@@ -207,6 +217,8 @@ export class Settings {
         dragModifier: dragMod.value,
         gap: Number(gap.value),
         animations: anim.checked,
+        showNewButton: fab.checked,
+        autoFill: fill.value,
         font: { family: fontFamily.value, size: Number(fontSize.value) },
         theme: { background: bg.value, foreground: fg.value, accent: accent.value },
       });

@@ -1,15 +1,20 @@
-// Swap panes by dragging: grab a pane's header, or hold the drag modifier
-// (default Alt) and drag anywhere on the pane. The pane itself lifts and
-// follows the cursor; drop it onto another pane to swap, anywhere else (or
-// Esc) to send it back.
+// Move panes by dragging, VS Code style: grab a pane's header, or hold the
+// drag modifier (default Alt) and drag anywhere on the pane. The pane lifts
+// and follows the cursor while a preview shows where it will land: the middle
+// of another pane swaps with it, near one of its edges splits it on that
+// side, and the layout's outer edge docks it along that whole side. Dropping
+// anywhere else (or Esc) sends it back.
 
 import type { Modifier } from "./config";
+import type { DropTarget } from "./grid";
 
 export interface DragSwapOpts {
   root: HTMLElement;
   modifier(): Modifier;
-  /** Swap; `lifted` is the dragged pane's on-screen box at drop time. */
-  swap(a: string, b: string, lifted: DOMRect): void;
+  /** What a drop at (x, y) would do, and where to preview it. */
+  zone(x: number, y: number, src: string): { target: DropTarget; rect: DOMRect } | null;
+  /** Drop; `lifted` is the dragged pane's on-screen box at drop time. */
+  drop(id: string, target: DropTarget, lifted: DOMRect): void;
   /** Dropped nowhere: return the pane home from `lifted`. */
   settle(id: string, lifted: DOMRect): void;
   focus(id: string): void; // a header click that didn't turn into a drag
@@ -20,11 +25,6 @@ const THRESHOLD = 4; // px of movement before a header press becomes a drag
 
 function modDown(m: Modifier, e: MouseEvent): boolean {
   return m === "Alt" ? e.altKey : m === "Ctrl" ? e.ctrlKey : m === "Shift" ? e.shiftKey : e.metaKey;
-}
-
-function paneAt(x: number, y: number): HTMLElement | null {
-  const el = document.elementFromPoint(x, y);
-  return (el?.closest(".pane") as HTMLElement | null) ?? null;
 }
 
 /** Is this press a drag start? Header (not its buttons/inputs) or modifier+anywhere. */
@@ -74,7 +74,9 @@ export function attachDragSwap(o: DragSwapOpts): void {
     o.root.setPointerCapture(pid);
 
     let lifted = false;
-    let over: HTMLElement | null = null;
+    let target: DropTarget | null = null;
+    const preview = document.createElement("div");
+    preview.className = "drop-preview jump";
 
     const begin = () => {
       lifted = true;
@@ -83,6 +85,24 @@ export function attachDragSwap(o: DragSwapOpts): void {
       src.style.transformOrigin = `${x0 - rect.left}px ${y0 - rect.top}px`;
       src.classList.add("lifted");
       document.body.classList.add("dragging-pane");
+      document.body.appendChild(preview);
+    };
+
+    const showPreview = (r: DOMRect | null) => {
+      if (!r) {
+        preview.classList.remove("on");
+        return;
+      }
+      // Appearing: jump straight to the spot; already showing: glide to it.
+      preview.classList.toggle("jump", !preview.classList.contains("on"));
+      Object.assign(preview.style, {
+        left: `${r.left}px`,
+        top: `${r.top}px`,
+        width: `${r.width}px`,
+        height: `${r.height}px`,
+      });
+      void preview.offsetWidth;
+      preview.classList.add("on");
     };
 
     const place = (x: number, y: number) => {
@@ -91,13 +111,10 @@ export function attachDragSwap(o: DragSwapOpts): void {
         begin();
       }
       src.style.translate = `${x - x0}px ${y - y0}px`;
-      const t = paneAt(x, y);
-      const next = t && t !== src ? t : null;
-      if (next !== over) {
-        over?.classList.remove("drop-target");
-        next?.classList.add("drop-target");
-        over = next;
-      }
+      const z = src.dataset.id ? o.zone(x, y, src.dataset.id) : null;
+      const same = JSON.stringify(z?.target ?? null) === JSON.stringify(target);
+      target = z?.target ?? null;
+      if (!same) showPreview(z?.rect ?? null);
     };
 
     const move = (ev: PointerEvent) => place(ev.clientX, ev.clientY);
@@ -112,7 +129,7 @@ export function attachDragSwap(o: DragSwapOpts): void {
       src.classList.remove("lifted");
       src.style.removeProperty("translate");
       src.style.removeProperty("transform-origin");
-      over?.classList.remove("drop-target");
+      preview.remove();
       document.body.classList.remove("dragging-pane");
       if (!dragged) {
         const id = src.dataset.id;
@@ -129,7 +146,7 @@ export function attachDragSwap(o: DragSwapOpts): void {
       }
       const id = src.dataset.id;
       if (!id) return;
-      if (commit && over?.dataset.id) o.swap(id, over.dataset.id, at);
+      if (commit && target) o.drop(id, target, at);
       else o.settle(id, at);
     };
     const up = () => finish(true);

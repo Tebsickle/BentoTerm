@@ -9,6 +9,7 @@ import { attachDragSwap } from "./dragswap";
 import { Grid } from "./grid";
 import { Keybinds } from "./keybinds";
 import { fromSaved } from "./layout";
+import { fromRows, Node, sanitize, setFill } from "./tree";
 import { Pane, PaneHooks } from "./pane";
 import { isSafeCwd } from "./termtext";
 import { Rail } from "./rail";
@@ -20,9 +21,22 @@ interface SavedPane {
   cwd: string | null;
   title?: string | null;
 }
-interface SavedSession {
+/** v1: rows of panes (auto grid only). */
+interface SavedSessionV1 {
   version: 1;
   rows: { height: number; panes: SavedPane[] }[];
+  focused: number;
+}
+type SavedNode =
+  | { size: number; shell: string; cwd: string | null; title?: string | null }
+  | { size: number; dir: "row" | "col"; children: SavedNode[] };
+/** v2: the split tree. */
+interface SavedSession {
+  version: 2;
+  auto: boolean;
+  /** Fill of the auto grid when saved (missing: "rows"). */
+  fill?: "rows" | "cols";
+  root: SavedNode | null;
   focused: number;
 }
 
@@ -111,7 +125,8 @@ const rail = new Rail(railEl, {
 attachDragSwap({
   root: gridEl,
   modifier: () => cfg.dragModifier,
-  swap: (a, b, lifted) => grid.swap(a, b, lifted),
+  zone: (x, y, src) => grid.dropZone(x, y, src),
+  drop: (id, target, lifted) => grid.drop(id, target, lifted),
   settle: (id, lifted) => grid.settleFrom(id, lifted),
   focus: (id) => grid.focus(id),
   rename: (id) => renamePane(id),
@@ -166,6 +181,7 @@ function applyConfig(next: Config): void {
   s.setProperty("--fg", cfg.theme.foreground);
   s.setProperty("--accent", cfg.theme.accent);
   s.setProperty("--gap", `${cfg.gap}px`);
+  grid.setFill(cfg.autoFill);
   grid.animate = cfg.animations && !matchMedia("(prefers-reduced-motion: reduce)").matches;
   keybinds.set(cfg.keybinds);
   rail.setConfig(cfg);
@@ -176,15 +192,16 @@ function applyConfig(next: Config): void {
 
 function snapshot(): SavedSession {
   const ids = grid.visualOrder();
+  const save = (n: Node): SavedNode => {
+    if (n.kind === "split") return { size: n.size, dir: n.dir, children: n.children.map(save) };
+    const p = grid.panes.get(n.id)!;
+    return { size: n.size, shell: p.shellKey, cwd: p.cwd, title: p.title };
+  };
   return {
-    version: 1,
-    rows: grid.layout.rows.map((r) => ({
-      height: r.height,
-      panes: r.panes.map((c) => {
-        const p = grid.panes.get(c.id)!;
-        return { width: c.width, shell: p.shellKey, cwd: p.cwd, title: p.title };
-      }),
-    })),
+    version: 2,
+    auto: grid.tree.auto,
+    fill: grid.tree.fill,
+    root: grid.tree.root ? save(grid.tree.root) : null,
     focused: grid.focused ? Math.max(0, ids.indexOf(grid.focused)) : 0,
   };
 }
@@ -205,7 +222,7 @@ async function saveNow(): Promise<void> {
 }
 
 async function restore(): Promise<boolean> {
-  let saved: SavedSession;
+  let saved: SavedSession | SavedSessionV1;
   try {
     const text = await invoke<string | null>("session_load");
     if (!text) return false;
@@ -213,26 +230,41 @@ async function restore(): Promise<boolean> {
   } catch {
     return false;
   }
-  if (!Array.isArray(saved?.rows)) return false;
 
   const created: Pane[] = [];
-  const rows = saved.rows
-    .filter((r) => Array.isArray(r?.panes) && r.panes.length)
-    .map((r) => ({
-      height: r.height,
-      panes: r.panes.map((sp) => {
-        const p = createPane(
-          String(sp?.shell ?? ""),
-          typeof sp?.cwd === "string" && isSafeCwd(sp.cwd) ? sp.cwd : null,
-          typeof sp?.title === "string" && sp.title ? sp.title : null,
-        );
-        created.push(p);
-        return { id: p.id, width: sp.width };
-      }),
-    }));
-  if (!created.length) return false;
+  const make = (sp: Partial<SavedPane> | undefined): Pane => {
+    const p = createPane(
+      String(sp?.shell ?? ""),
+      typeof sp?.cwd === "string" && isSafeCwd(sp.cwd) ? sp.cwd : null,
+      typeof sp?.title === "string" && sp.title ? sp.title : null,
+    );
+    created.push(p);
+    return p;
+  };
 
-  grid.layout = fromSaved(rows);
+  let root: Node | null = null;
+  let auto = true;
+  let fill: "rows" | "cols" = "rows";
+  if (saved?.version === 2) {
+    const load = (n: any, depth: number): Node | null => {
+      if (!n || typeof n !== "object" || depth > 32) return null;
+      if (Array.isArray(n.children)) {
+        const children = n.children.map((c: any) => load(c, depth + 1)).filter(Boolean) as Node[];
+        return children.length ? { kind: "split", dir: n.dir, size: n.size, children } : null;
+      }
+      return { kind: "leaf", id: make(n).id, size: n.size };
+    };
+    ({ root, auto, fill } = sanitize(load(saved.root, 0), saved.auto !== false, saved.fill === "cols" ? "cols" : "rows"));
+  } else if (Array.isArray((saved as SavedSessionV1)?.rows)) {
+    const rows = (saved as SavedSessionV1).rows
+      .filter((r) => Array.isArray(r?.panes) && r.panes.length)
+      .map((r) => ({ height: r.height, panes: r.panes.map((sp) => ({ id: make(sp).id, width: sp.width })) }));
+    root = fromRows(fromSaved(rows));
+  } else return false;
+  if (!created.length || !root) return false;
+
+  grid.tree = { root, auto, fill };
+  setFill(grid.tree, cfg.autoFill); // saved under the other setting: re-tile
   for (const p of created) grid.add(p, false);
   syncLastPane();
   grid.render();

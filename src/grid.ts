@@ -1,22 +1,22 @@
 // Renders the layout model as nested flexboxes with splitters between items.
 // Pane elements are re-parented, never recreated, so shells and scrollback survive.
 
-import {
-  addPane,
-  emptyLayout,
-  evenRow,
-  evenRows,
-  Layout,
-  paneIds,
-  removePane,
-  swapPanes,
-} from "./layout";
+import { addToTree, dockInTree, emptyTree, Fill, leafIds, Node, removeFromTree, setFill, Side, swapLeaves, Tree } from "./tree";
 import { Motion } from "./motion";
 import { makeSplitter } from "./splitter";
 import type { Pane } from "./pane";
 
 const MIN_W = 120;
 const MIN_H = 60;
+/** Within this many px of the layout's outer edge, a drop docks to the whole side. */
+const EDGE_PX = 28;
+/** A drop this close (fraction of the pane) to a pane's edge splits it; nearer the middle swaps. */
+const SPLIT_ZONE = 0.3;
+
+/** Where a dragged pane would land. */
+export type DropTarget =
+  | { kind: "swap"; id: string }
+  | { kind: "dock"; id: string | null; side: Side }; // id null: the whole layout
 /** Decelerate (things arriving / appearing). */
 const EASE_OUT = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 /** Accelerate (things leaving). */
@@ -42,7 +42,7 @@ export interface GridHooks {
 }
 
 export class Grid {
-  layout: Layout = emptyLayout();
+  tree: Tree = emptyTree();
   readonly panes = new Map<string, Pane>();
   zoomed: string | null = null;
   focused: string | null = null;
@@ -72,7 +72,10 @@ export class Grid {
   /** Add a pane to the auto-tiled grid (or to a prebuilt layout slot). */
   add(p: Pane, placeInLayout = true): void {
     this.panes.set(p.id, p);
-    if (placeInLayout) addPane(this.layout, p.id);
+    if (placeInLayout) {
+      const r = this.root.getBoundingClientRect();
+      addToTree(this.tree, p.id, r.height > 0 ? r.width / r.height : 16 / 9);
+    }
     this.zoomed = null;
   }
 
@@ -83,7 +86,7 @@ export class Grid {
     const idx = order.indexOf(id);
     const at = p.el.isConnected ? p.el.getBoundingClientRect() : null;
     this.panes.delete(id);
-    removePane(this.layout, id);
+    removeFromTree(this.tree, id);
     if (this.zoomed === id) this.zoomed = null;
     this.render();
     this.animateOut(p, at);
@@ -101,13 +104,74 @@ export class Grid {
    * drop time, so it flies from the cursor into its new slot.
    */
   swap(a: string, b: string, lifted?: DOMRect): void {
-    if (!swapPanes(this.layout, a, b)) {
+    if (!swapLeaves(this.tree.root, a, b)) {
       if (lifted) this.settleFrom(a, lifted);
       return;
     }
     this.render(lifted ? new Map([[a, lifted]]) : undefined);
     this.focus(a);
     this.hooks.onChange();
+  }
+
+  /** Change how the auto grid fills; an auto grid re-tiles right away. */
+  setFill(fill: Fill): void {
+    if (!setFill(this.tree, fill)) return;
+    if (this.rendered) {
+      this.render();
+      this.hooks.onChange();
+    }
+  }
+
+  /** Move pane `id` to one side of a pane, or of the whole layout (`target` null). */
+  dock(id: string, target: string | null, side: Side, lifted?: DOMRect): void {
+    if (!dockInTree(this.tree, id, target, side)) {
+      if (lifted) this.settleFrom(id, lifted);
+      return;
+    }
+    this.render(lifted ? new Map([[id, lifted]]) : undefined);
+    this.focus(id);
+    this.hooks.onChange();
+  }
+
+  /** Apply a drop from drag-and-drop. */
+  drop(id: string, t: DropTarget, lifted: DOMRect): void {
+    if (t.kind === "swap") this.swap(id, t.id, lifted);
+    else this.dock(id, t.id, t.side, lifted);
+  }
+
+  /**
+   * What dropping pane `src` at (x, y) would do, and the screen box to preview
+   * it in. Near the layout's outer edge: dock to that whole side. Over another
+   * pane: near one of its edges splits it there, the middle swaps.
+   */
+  dropZone(x: number, y: number, src: string): { target: DropTarget; rect: DOMRect } | null {
+    if (this.zoomed || this.count < 2) return null;
+    const g = this.root.getBoundingClientRect();
+    const gap = parseFloat(getComputedStyle(this.root).paddingLeft) || 0;
+    const area = new DOMRect(g.left + gap, g.top + gap, g.width - 2 * gap, g.height - 2 * gap);
+    if (x < area.left || x > area.right || y < area.top || y > area.bottom) return null;
+
+    const edge = nearestSide(area, x, y, "px");
+    if (edge.px < EDGE_PX) {
+      return { target: { kind: "dock", id: null, side: edge.side }, rect: part(area, edge.side, this.rootShare(edge.side)) };
+    }
+    for (const [id, p] of this.panes) {
+      if (id === src) continue;
+      const r = p.el.getBoundingClientRect();
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+      const s = nearestSide(r, x, y);
+      if (s.frac < SPLIT_ZONE) return { target: { kind: "dock", id, side: s.side }, rect: part(r, s.side, 0.5) };
+      return { target: { kind: "swap", id }, rect: r };
+    }
+    return null;
+  }
+
+  /** Share of the layout a pane docked to a whole side would get. */
+  private rootShare(side: Side): number {
+    const r = this.tree.root;
+    const dir = side === "left" || side === "right" ? "row" : "col";
+    if (r?.kind === "split" && r.dir === dir && !this.tree.auto) return 1 / (r.children.length + 1);
+    return 0.5;
   }
 
   /** A dragged pane was dropped nowhere: glide it back home from `from`. */
@@ -142,7 +206,7 @@ export class Grid {
   }
 
   visualOrder(): string[] {
-    return paneIds(this.layout);
+    return leafIds(this.tree.root);
   }
 
   /** Nearest pane in a direction, by on-screen rectangles (works with uneven rows). */
@@ -334,97 +398,107 @@ export class Grid {
 
   private renderInner(): void {
     // There is always at least one pane: the last one can't be closed.
-    if (!paneIds(this.layout).length) {
+    const root = this.tree.root;
+    if (!root || !leafIds(root).length) {
       this.root.replaceChildren();
       return;
     }
 
     // Maximize is an overlay: the normal layout stays underneath (so the other
     // terminals keep their size), and the maximized pane floats over it, with
-    // an empty slot holding its place in the row.
+    // an empty slot holding its place.
     if (this.zoomed && !this.panes.has(this.zoomed)) this.zoomed = null;
     this.root.classList.toggle("zoomed", !!this.zoomed);
     for (const [id, p] of this.panes) p.el.classList.toggle("zoomed", id === this.zoomed);
 
-    const out: HTMLElement[] = [];
-    const rowEls: HTMLDivElement[] = [];
     let zoomedEl: HTMLElement | null = null;
-    this.layout.rows.forEach((row, ri) => {
-      const rowEl = document.createElement("div");
-      rowEl.className = "row";
-      rowEl.style.flexGrow = String(row.height);
-      rowEls.push(rowEl);
 
-      row.panes.forEach((cell, ci) => {
-        const p = this.panes.get(cell.id);
-        if (!p) return;
-        if (ci > 0) {
-          const prev = this.panes.get(row.panes[ci - 1].id);
-          if (prev) {
-            const left = row.panes[ci - 1];
-            rowEl.appendChild(
-              makeSplitter({
-                axis: "x",
-                a: prev.el,
-                b: p.el,
-                get: () => [left.width, cell.width],
-                set: (fa, fb) => {
-                  left.width = fa;
-                  cell.width = fb;
-                  prev.el.style.flexGrow = String(fa);
-                  p.el.style.flexGrow = String(fb);
-                },
-                minPx: MIN_W,
-                onEnd: () => this.hooks.onChange(),
-                onDouble: () => {
-                  evenRow(row);
-                  this.render();
-                  this.hooks.onChange();
-                },
-              }),
-            );
-          }
-        }
-        p.el.style.flexGrow = String(cell.width);
-        if (cell.id === this.zoomed) {
-          const slot = document.createElement("div");
-          slot.className = "pane-slot";
-          slot.style.flexGrow = String(cell.width);
-          rowEl.appendChild(slot);
-          zoomedEl = p.el; // appended after the rows; .zoomed floats it over them
-        } else {
-          rowEl.appendChild(p.el);
-        }
-      });
-
-      if (ri > 0) {
-        const above = this.layout.rows[ri - 1];
-        const aboveEl = rowEls[ri - 1];
-        out.push(
-          makeSplitter({
-            axis: "y",
-            a: aboveEl,
-            b: rowEl,
-            get: () => [above.height, row.height],
-            set: (fa, fb) => {
-              above.height = fa;
-              row.height = fb;
-              aboveEl.style.flexGrow = String(fa);
-              rowEl.style.flexGrow = String(fb);
-            },
-            minPx: MIN_H,
-            onEnd: () => this.hooks.onChange(),
-            onDouble: () => {
-              evenRows(this.layout);
-              this.render();
-              this.hooks.onChange();
-            },
-          }),
-        );
+    const build = (n: Node): HTMLElement | null => {
+      if (n.kind === "leaf") {
+        const p = this.panes.get(n.id);
+        if (!p) return null;
+        p.el.style.flexGrow = String(n.size);
+        if (n.id !== this.zoomed) return p.el;
+        const slot = document.createElement("div");
+        slot.className = "pane-slot";
+        slot.style.flexGrow = String(n.size);
+        zoomedEl = p.el; // appended after the layout; .zoomed floats it over it
+        return slot;
       }
-      out.push(rowEl);
-    });
+      const box = document.createElement("div");
+      box.className = `box box-${n.dir}`;
+      box.style.flexGrow = String(n.size);
+      let prev: { node: Node; el: HTMLElement } | null = null;
+      for (const c of n.children) {
+        const el = build(c);
+        if (!el) continue;
+        if (prev) box.appendChild(this.splitter(n, prev.node, prev.el, c, el));
+        box.appendChild(el);
+        prev = { node: c, el };
+      }
+      return box;
+    };
+
+    let top = build(root);
+    if (top && root.kind === "leaf") {
+      // A lone pane still sits in a box, so motion can hold its place in flow.
+      const box = document.createElement("div");
+      box.className = "box box-col";
+      box.appendChild(top);
+      top = box;
+    }
+    const out: HTMLElement[] = top ? [top] : [];
     if (zoomedEl) out.push(zoomedEl);
     this.root.replaceChildren(...out);
+  }
+
+  /** The draggable border between two neighbours in a split. */
+  private splitter(parent: Node & { kind: "split" }, a: Node, aEl: HTMLElement, b: Node, bEl: HTMLElement): HTMLElement {
+    const x = parent.dir === "row";
+    return makeSplitter({
+      axis: x ? "x" : "y",
+      a: aEl,
+      b: bEl,
+      get: () => [a.size, b.size],
+      set: (fa, fb) => {
+        a.size = fa;
+        b.size = fb;
+        aEl.style.flexGrow = String(fa);
+        bEl.style.flexGrow = String(fb);
+      },
+      minPx: x ? MIN_W : MIN_H,
+      onEnd: () => this.hooks.onChange(),
+      onDouble: () => {
+        for (const c of parent.children) c.size = 1;
+        this.render();
+        this.hooks.onChange();
+      },
+    });
+  }
+}
+
+/** The side of `r` nearest to (x, y): distance in px and as a fraction of that axis. */
+function nearestSide(r: DOMRect, x: number, y: number, by: "px" | "frac" = "frac"): { side: Side; px: number; frac: number } {
+  const c: { side: Side; px: number; frac: number }[] = [
+    { side: "left", px: x - r.left, frac: (x - r.left) / r.width },
+    { side: "right", px: r.right - x, frac: (r.right - x) / r.width },
+    { side: "top", px: y - r.top, frac: (y - r.top) / r.height },
+    { side: "bottom", px: r.bottom - y, frac: (r.bottom - y) / r.height },
+  ];
+  // Panes pick by fraction, so wide ones don't favour their left/right edges.
+  return c.reduce((a, b) => (b[by] < a[by] ? b : a));
+}
+
+/** The part of `r` on one side, `f` of its width or height. */
+function part(r: DOMRect, side: Side, f: number): DOMRect {
+  switch (side) {
+    case "left":
+      return new DOMRect(r.left, r.top, r.width * f, r.height);
+    case "right":
+      return new DOMRect(r.right - r.width * f, r.top, r.width * f, r.height);
+    case "top":
+      return new DOMRect(r.left, r.top, r.width, r.height * f);
+    case "bottom":
+      return new DOMRect(r.left, r.bottom - r.height * f, r.width, r.height * f);
   }
 }

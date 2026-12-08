@@ -22,7 +22,7 @@ interface Axis {
 interface Body {
   el: HTMLElement;
   axes: Record<Key, Axis>;
-  /** Holds the pane's place in its row while it's out of flow. */
+  /** Holds the pane's place in its split while it's out of flow. */
   slot: HTMLElement | null;
 }
 
@@ -79,8 +79,8 @@ export class Motion {
     const axes = {} as Record<Key, Axis>;
     for (const k of KEYS) axes[k] = { v: f[k], vel: vel?.[k] ?? 0, to: t[k] };
     let slot: HTMLElement | null = null;
-    if (el.parentElement?.classList.contains("row")) {
-      // Without this, row-mates that aren't moving would stretch into the gap.
+    if (el.parentElement?.classList.contains("box")) {
+      // Without this, neighbours that aren't moving would stretch into the gap.
       slot = document.createElement("div");
       slot.className = "pane-slot";
       slot.style.flexGrow = el.style.flexGrow || "1";

@@ -27,6 +27,10 @@ export interface Config {
   theme: { background: string; foreground: string; accent: string };
   gap: number;
   animations: boolean;
+  /** The floating New button, bottom right. */
+  showNewButton: boolean;
+  /** Auto grid fill: "rows" (3rd terminal under both) or "cols" (under the left one). */
+  autoFill: "rows" | "cols";
   dragModifier: Modifier;
   keybinds: Record<Action, string>;
 }
@@ -52,6 +56,8 @@ export const DEFAULT_CONFIG: Config = {
   theme: { background: "#1e1e1e", foreground: "#d4d4d4", accent: "#4c9aff" },
   gap: 6,
   animations: true,
+  showNewButton: true,
+  autoFill: "rows",
   dragModifier: "Alt",
   keybinds: {
     // Ctrl+Shift so plain Ctrl+T / Ctrl+W still reach the shell and editors
@@ -112,6 +118,8 @@ export function normalize(raw: unknown): Config {
     },
     gap: num(r.gap, d.gap, 0, 24),
     animations: typeof r.animations === "boolean" ? r.animations : d.animations,
+    showNewButton: typeof r.showNewButton === "boolean" ? r.showNewButton : d.showNewButton,
+    autoFill: r.autoFill === "cols" || r.autoFill === "rows" ? r.autoFill : d.autoFill,
     dragModifier: mods.includes(r.dragModifier) ? r.dragModifier : d.dragModifier,
     keybinds,
   };
