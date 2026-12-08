@@ -196,7 +196,19 @@ export class Pane {
     };
     this.el.addEventListener("focusin", activate);
     this.el.addEventListener("mousedown", activate);
-    // Native paste (Ctrl+V, right-click): sanitize before xterm sees it.
+    // Right-click, as in Windows Terminal: copy the selection if there is
+    // one, otherwise paste. (No browser menu.)
+    host.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const sel = this.term.getSelection();
+      if (sel) {
+        this.copy(sel);
+        this.term.clearSelection();
+      } else this.pasteClipboard();
+      this.term.focus();
+    });
+    // Native paste (Ctrl+V): sanitize before xterm sees it.
     host.addEventListener(
       "paste",
       (e) => {
@@ -294,19 +306,28 @@ export class Pane {
     if (e.type !== "keydown" || !e.ctrlKey || !e.shiftKey || e.altKey) return true;
     if (e.code === "KeyC") {
       const sel = this.term.getSelection();
-      if (sel) navigator.clipboard.writeText(sel).catch(() => {});
+      if (sel) this.copy(sel);
       e.preventDefault();
       return false;
     }
     if (e.code === "KeyV") {
-      navigator.clipboard
-        .readText()
-        .then((t) => t && this.term.paste(sanitizePaste(t)))
-        .catch(() => {});
+      this.pasteClipboard();
       e.preventDefault();
       return false;
     }
     return true;
+  }
+
+  // The clipboard goes through the app (Rust), not the browser clipboard API,
+  // so the webview never shows a permission prompt.
+  private copy(text: string): void {
+    invoke("clipboard_write", { text }).catch((e) => console.warn("copy failed", e));
+  }
+
+  private pasteClipboard(): void {
+    invoke<string>("clipboard_read")
+      .then((t) => t && this.term.paste(sanitizePaste(t)))
+      .catch((e) => console.warn("paste failed", e));
   }
 
   /** Open the terminal and start the shell. The element must be in the DOM. */
